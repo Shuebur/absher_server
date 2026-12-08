@@ -8,7 +8,7 @@ require('dotenv').config({ quiet: true });
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
-const { createCanvas, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 const db = require('./db');
 
 // On Vercel there is no default admin key: it must be set in the project settings.
@@ -23,7 +23,8 @@ GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSansArabic-Bold.
 const app = express();
 app.set('trust proxy', true); // correct https:// in image URLs behind Vercel / Nginx
 app.use(cors());
-app.use(express.json());
+// 6 MB: room for a base64 photo upload (Vercel itself caps request bodies at 4.5 MB)
+app.use(express.json({ limit: '6mb' }));
 
 // ---- request logger (method, path, auth header, body without password) ----
 app.use((req, res, next) => {
@@ -85,7 +86,7 @@ function renderAvatar() {
   return c.toBuffer('image/png');
 }
 
-function renderCard(cust) {
+async function renderCard(cust, photo) {
   const S = 2; // render at 2x for sharpness
   const c = createCanvas(556 * S, 333 * S);
   const ctx = c.getContext('2d');
@@ -121,17 +122,37 @@ function renderCard(cust) {
   ctx.textAlign = 'right';
   ctx.fillText('Member Portal Demo', w - 24, 36);
 
-  // photo placeholder
+  // photo (uploaded by admin) or placeholder
   ctx.fillStyle = '#FFFFFF';
   roundRect(ctx, 30, 70, 105, 135, 8);
   ctx.fill();
-  ctx.fillStyle = '#9CC9B5';
-  ctx.beginPath();
-  ctx.arc(82, 115, 26, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(82, 205, 45, 42, 0, Math.PI, 0);
-  ctx.fill();
+  let drawn = false;
+  if (photo) {
+    try {
+      const img = await loadImage(photo);
+      // "cover" crop into the 105x135 box
+      const box = 105 / 135;
+      let sw = img.width, sh = img.height;
+      if (sw / sh > box) sw = sh * box; else sh = sw / box;
+      ctx.save();
+      roundRect(ctx, 30, 70, 105, 135, 8);
+      ctx.clip();
+      ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 30, 70, 105, 135);
+      ctx.restore();
+      drawn = true;
+    } catch {
+      /* unreadable photo -> placeholder */
+    }
+  }
+  if (!drawn) {
+    ctx.fillStyle = '#9CC9B5';
+    ctx.beginPath();
+    ctx.arc(82, 115, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(82, 205, 45, 42, 0, Math.PI, 0);
+    ctx.fill();
+  }
 
   // Text in Arabic (right-to-left), English name underneath.
   const fit = (text, x, y, maxW, size, bold, align) => {
@@ -265,13 +286,67 @@ app.delete('/api/v1/customer/:id_number/', requireAdmin, adminHandler(async (req
   res.json({ status: 'success', message: `Customer ${customer.id_number} deleted` });
 }));
 
+// Photo upload: body { "image_base64": "<base64 or data: URL of a JPEG/PNG/WebP>" }
+// The server checks it is a real image, scales it to max 600 px and stores it as JPEG.
+const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
+app.put('/api/v1/customer/:id_number/photo/', requireAdmin, adminHandler(async (req, res) => {
+  const raw = String((req.body || {}).image_base64 || '').replace(/^data:[^,]*,/, '');
+  if (!raw) throw new db.ValidationError('image_base64 is required');
+  const input = Buffer.from(raw, 'base64');
+  if (!input.length) throw new db.ValidationError('image_base64 is not valid base64');
+  if (input.length > MAX_PHOTO_BYTES) throw new db.ValidationError('Photo is too large (max 4 MB)', 413);
+
+  let img;
+  try {
+    img = await loadImage(input);
+  } catch {
+    throw new db.ValidationError('File is not a supported image (use JPEG, PNG or WebP)');
+  }
+  const scale = Math.min(1, 600 / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const canvas = createCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF'; // flatten transparent PNGs
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const jpeg = await canvas.encode('jpeg', 85);
+
+  const customer = await db.setPhoto(req.params.id_number, jpeg);
+  res.json({ status: 'success', customer: db.toApi(customer, baseUrlOf(req)) });
+}));
+
+// Photo delete: back to the default avatar
+app.delete('/api/v1/customer/:id_number/photo/', requireAdmin, adminHandler(async (req, res) => {
+  const customer = await db.removePhoto(req.params.id_number);
+  res.json({ status: 'success', customer: db.toApi(customer, baseUrlOf(req)) });
+}));
+
 app.get('/api/v1/customer/details/', requireToken, (req, res) => {
   res.json({ status: 'success', customer: db.toApi(req.customer, baseUrlOf(req)) });
 });
 
-app.get('/api/v1/customer/id-card/', requireToken, (req, res) => {
-  const png = renderCard(db.toApi(req.customer, baseUrlOf(req)));
-  res.set('Content-Type', 'image/png').set('Cache-Control', 'no-store').send(png);
+app.get('/api/v1/customer/id-card/', requireToken, async (req, res, next) => {
+  try {
+    const photo = await db.getPhotoForCustomer(req.customer);
+    const png = await renderCard(db.toApi(req.customer, baseUrlOf(req)), photo);
+    res.set('Content-Type', 'image/png').set('Cache-Control', 'no-store').send(png);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Uploaded photos: public like the default avatar, so Image.network works without a token.
+// The file name is the customer's random uid (not the ID number), and the URL carries ?v=<time>.
+app.get('/media/photo/:file', async (req, res, next) => {
+  try {
+    const uid = req.params.file.replace(/.jpg$/i, '');
+    const data = await db.getPhotoByUid(uid);
+    if (!data) return res.status(404).json({ status: 'error', message: 'Not found' });
+    res.set('Content-Type', 'image/jpeg').set('Cache-Control', 'public, max-age=31536000, immutable').send(data);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/media/demo-avatar.png', (req, res) => {
@@ -283,6 +358,12 @@ app.get('/', (req, res) => res.json({ status: 'ok', name: 'Member Portal DEMO AP
 app.use((req, res) => res.status(404).json({ status: 'error', message: 'Not found' }));
 
 app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ status: 'error', message: 'Request body is too large' });
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ status: 'error', message: 'Body is not valid JSON' });
+  }
   console.error(err);
   res.status(500).json({ status: 'error', message: 'Internal server error' });
 });

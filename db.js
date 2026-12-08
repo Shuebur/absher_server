@@ -60,7 +60,15 @@ CREATE TABLE IF NOT EXISTS tokens (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS tokens_customer_id_idx ON tokens (customer_id);
+-- uploaded profile photos (JPEG), kept out of "customers" so normal queries stay small
+CREATE TABLE IF NOT EXISTS photos (
+  customer_id BIGINT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+  data        BYTEA NOT NULL,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `;
+const PHOTO_PREFIX = '/media/photo/';
+const DEFAULT_IMAGE = '/media/demo-avatar.png';
 
 // ---------- connection (lazy, cached across serverless invocations) ----------
 let pool = null;
@@ -153,7 +161,7 @@ function toApi(row, baseUrl) {
   for (const k of API_KEYS) o[k] = row[k] ?? null;
   o.created_at = ymd(row.created_at);
   o.updated_at = ymd(row.updated_at);
-  if (!o.image || o.image.startsWith('/')) o.image = baseUrl + (o.image || '/media/demo-avatar.png');
+  if (!o.image || o.image.startsWith('/')) o.image = baseUrl + (o.image || DEFAULT_IMAGE);
   return o;
 }
 
@@ -293,6 +301,58 @@ async function deleteCustomer(idNumber) {
   return rows[0];
 }
 
+// ---------- photos ----------
+/** Stores a JPEG for the customer and points their "image" at it (new ?v= so apps reload it). */
+async function setPhoto(idNumber, jpeg) {
+  await ready();
+  const id = normalizeId(idNumber);
+  const { rows } = await pool.query('SELECT id, uid FROM customers WHERE id_number = $1', [id]);
+  const c = rows[0];
+  if (!c) throw new ValidationError(`Customer ${id} not found`, 404);
+  await pool.query(
+    `INSERT INTO photos (customer_id, data) VALUES ($1, $2)
+     ON CONFLICT (customer_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+    [c.id, jpeg]
+  );
+  const image = `${PHOTO_PREFIX}${encodeURIComponent(c.uid)}.jpg?v=${Date.now()}`;
+  const updated = await pool.query(
+    'UPDATE customers SET image = $1, updated_at = now() WHERE id = $2 RETURNING *',
+    [image, c.id]
+  );
+  return updated.rows[0];
+}
+
+/** Deletes the uploaded photo and goes back to the default avatar. */
+async function removePhoto(idNumber) {
+  await ready();
+  const id = normalizeId(idNumber);
+  const { rows } = await pool.query('SELECT id FROM customers WHERE id_number = $1', [id]);
+  if (!rows[0]) throw new ValidationError(`Customer ${id} not found`, 404);
+  await pool.query('DELETE FROM photos WHERE customer_id = $1', [rows[0].id]);
+  const updated = await pool.query(
+    'UPDATE customers SET image = $1, updated_at = now() WHERE id = $2 RETURNING *',
+    [DEFAULT_IMAGE, rows[0].id]
+  );
+  return updated.rows[0];
+}
+
+async function getPhotoByUid(uid) {
+  await ready();
+  const { rows } = await pool.query(
+    'SELECT p.data FROM photos p JOIN customers c ON c.id = p.customer_id WHERE c.uid = $1',
+    [uid]
+  );
+  return rows[0] ? rows[0].data : null;
+}
+
+/** The uploaded photo of a customer row, only while their "image" still points at it. */
+async function getPhotoForCustomer(row) {
+  await ready();
+  if (!row || !String(row.image || '').startsWith(PHOTO_PREFIX)) return null;
+  const { rows } = await pool.query('SELECT data FROM photos WHERE customer_id = $1', [row.id]);
+  return rows[0] ? rows[0].data : null;
+}
+
 /** Paginated list. Options: page (1+), limit (1-100), q (search id_number/name), status. */
 async function listCustomers({ page = 1, limit = 20, q, status } = {}) {
   await ready();
@@ -334,7 +394,7 @@ function demoProfile(n, name_en, name_ar, extra = {}) {
     name_en, name_ar,
     id_number: typeof n === 'number' ? `DEMO${1000 + n}` : `DEMO${n}`,
     date_of_birth: '1990-01-01',
-    image: '/media/demo-avatar.png',
+    image: DEFAULT_IMAGE,
     place_of_birth_en: 'Sample City', place_of_birth_ar: 'مدينة تجريبية',
     religion_en: 'Sample', religion_ar: 'تجريبي',
     marital_status_en: 'Single', marital_status_ar: 'أعزب',
@@ -397,4 +457,5 @@ module.exports = {
   ready, disconnectDB,
   toApi, createToken, findCustomerByToken, verifyLogin,
   createCustomer, updateCustomer, deleteCustomer, listCustomers, ValidationError,
+  setPhoto, removePhoto, getPhotoByUid, getPhotoForCustomer,
 };
