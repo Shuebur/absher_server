@@ -24,11 +24,16 @@ To use your own PostgreSQL, copy `.env.example` to `.env` and set `DATABASE_URL`
 3. **Storage → Create Database → Neon (Postgres)** and connect it to the project.
    This adds `DATABASE_URL` automatically.
 4. **Settings → Environment Variables:** add `ADMIN_KEY` = a long random secret.
-   (Admin APIs return 503 until it is set.)
+   (Admin APIs return 503 until it is set.)https://github.com/Shuebur/absher_server/blob/main/README.md
 5. Deploy. Tables and demo users are created on the first request.
 6. Test: `curl https://<project>.vercel.app/` → `{"status":"ok",...}`
 
 Build the Flutter apps against it:
+
+
+
+
+
 
 ```bash
 flutter run --dart-define=API_BASE_URL=https://<project>.vercel.app
