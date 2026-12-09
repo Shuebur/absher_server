@@ -52,10 +52,10 @@ const LAYOUT = {
     },
   ],
   version: { label: 'رقم النسخة', x: 135, labelY: 226, valueY: 244, maxW: 105 },
-  // notice under the photo / card version, wrapped to fit (right edge at x, RTL)
+  // notice in the photo column under the card version, wrapped to its width (RTL)
   notice: {
     text: 'يُمنع تعديل أو استخدام هذه البيانات لغير الغرض المخصص لها',
-    x: 300, y: 270, maxW: 270, lineH: 14, size: 10,
+    x: 135, y: 257, maxW: 105, lineH: 10, size: 8.5,
   },
 };
 
