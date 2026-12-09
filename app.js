@@ -8,17 +8,14 @@ require('dotenv').config({ quiet: true });
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
-const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const db = require('./db');
 
 // On Vercel there is no default admin key: it must be set in the project settings.
 const ADMIN_KEY = process.env.ADMIN_KEY || (process.env.VERCEL ? null : 'demo-admin-key');
 
-// Bundled font so the PNG text renders even where no system fonts exist (e.g. Vercel).
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSans-Regular.ttf'), 'DemoSans');
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSans-Bold.ttf'), 'DemoSansBold');
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSansArabic-Regular.ttf'), 'DemoArab');
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSansArabic-Bold.ttf'), 'DemoArabBold');
+// Card PNG (fixed background image + per-user values). Also registers the bundled fonts.
+const { renderCard } = require('./card');
 
 const app = express();
 app.set('trust proxy', true); // correct https:// in image URLs behind Vercel / Nginx
@@ -83,136 +80,6 @@ function renderAvatar() {
   ctx.font = '26px DemoSansBold';
   ctx.textAlign = 'center';
   ctx.fillText('SAMPLE', 120, 40);
-  return c.toBuffer('image/png');
-}
-
-async function renderCard(cust, photo) {
-  const S = 2; // render at 2x for sharpness
-  const c = createCanvas(556 * S, 333 * S);
-  const ctx = c.getContext('2d');
-  ctx.scale(S, S);
-  const w = 556, h = 333, green = '#1B7F5A';
-
-  roundRect(ctx, 0, 0, w, h, 22);
-  ctx.save();
-  ctx.clip();
-  const g = ctx.createLinearGradient(0, 0, w, h);
-  g.addColorStop(0, '#FFFFFF');
-  g.addColorStop(1, '#E3F2EC');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-  ctx.save();
-  ctx.translate(w / 2 + 40, h / 2 + 20);
-  ctx.rotate(-0.33);
-  ctx.fillStyle = 'rgba(198,40,40,0.13)';
-  ctx.font = '64px DemoSansBold';
-  ctx.textAlign = 'center';
-  ctx.fillText('DEMO / SAMPLE', 0, 0);
-  ctx.restore();
-  ctx.fillStyle = green;
-  ctx.fillRect(0, h - 44, w, 44);
-  ctx.restore();
-
-  ctx.fillStyle = '#C62828';
-  ctx.font = '15px DemoSansBold';
-  ctx.textAlign = 'left';
-  ctx.fillText('DEMO / SAMPLE MEMBER CARD', 24, 36);
-  ctx.fillStyle = green;
-  ctx.font = '18px DemoSansBold';
-  ctx.textAlign = 'right';
-  ctx.fillText('Member Portal Demo', w - 24, 36);
-
-  // photo (uploaded by admin) or placeholder
-  ctx.fillStyle = '#FFFFFF';
-  roundRect(ctx, 30, 70, 105, 135, 8);
-  ctx.fill();
-  let drawn = false;
-  if (photo) {
-    try {
-      const img = await loadImage(photo);
-      // "cover" crop into the 105x135 box
-      const box = 105 / 135;
-      let sw = img.width, sh = img.height;
-      if (sw / sh > box) sw = sh * box; else sh = sw / box;
-      ctx.save();
-      roundRect(ctx, 30, 70, 105, 135, 8);
-      ctx.clip();
-      ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 30, 70, 105, 135);
-      ctx.restore();
-      drawn = true;
-    } catch {
-      /* unreadable photo -> placeholder */
-    }
-  }
-  if (!drawn) {
-    ctx.fillStyle = '#9CC9B5';
-    ctx.beginPath();
-    ctx.arc(82, 115, 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(82, 205, 45, 42, 0, Math.PI, 0);
-    ctx.fill();
-  }
-
-  // Text in Arabic (right-to-left), English name underneath.
-  const fit = (text, x, y, maxW, size, bold, align) => {
-    const fam = bold ? 'DemoArabBold, DemoSansBold' : 'DemoArab, DemoSans';
-    let s = size;
-    ctx.font = `${s}px ${fam}`;
-    while (s > 8 && ctx.measureText(text).width > maxW) ctx.font = `${--s}px ${fam}`;
-    ctx.textAlign = align;
-    ctx.fillText(text, x, y);
-  };
-  const val = (v) => (v == null || v === '' ? '-' : String(v));
-
-  ctx.direction = 'rtl';
-  ctx.fillStyle = '#1F2A25';
-  fit(val(cust.name_ar), w - 24, 76, 360, 20, true, 'right');
-  ctx.direction = 'ltr';
-  ctx.fillStyle = '#44524C';
-  fit(val(cust.name_en), w - 24, 96, 360, 12, false, 'right');
-
-  // two columns of [Arabic label, value], read right-to-left
-  const right = [
-    ['رقم العضوية', cust.id_number],
-    ['تاريخ الميلاد', cust.date_of_birth],
-    ['الجنسية', cust.nationality_ar],
-    ['المهنة', cust.profession_ar],
-    ['مكان الإصدار', cust.place_of_issue_ar],
-    ['صاحب العمل', cust.employer_name_ar],
-  ];
-  const left = [
-    ['تاريخ الانتهاء', cust.id_expiry_date],
-    ['مكان الميلاد', cust.place_of_birth_ar],
-    ['الديانة', cust.religion_ar],
-    ['رقم صاحب العمل', cust.employer_id],
-    ['موقع العمل', cust.work_location_ar],
-  ];
-  const drawCol = (rows, xRight, labelW, valueW) => {
-    rows.forEach(([label, value], i) => {
-      const y = 122 + i * 26;
-      ctx.direction = 'rtl';
-      ctx.fillStyle = '#6B7B74';
-      fit(label + ':', xRight, y, labelW, 11, false, 'right');
-      ctx.fillStyle = '#1F2A25';
-      fit(val(value), xRight - labelW - 6, y, valueW, 13, true, 'right');
-    });
-  };
-  drawCol(right, w - 24, 78, 120);
-  drawCol(left, w - 250, 82, 75);
-  ctx.direction = 'ltr';
-
-  // card version (رقم النسخة) under the photo
-  ctx.fillStyle = '#6B7B74';
-  ctx.direction = 'rtl';
-  fit(`رقم النسخة: ${val(cust.id_card_version_ar)}`, 135, 228, 105, 11, false, 'right');
-  ctx.direction = 'ltr';
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '22px DemoSansBold';
-  ctx.textAlign = 'center';
-  ctx.fillText('DEMO / SAMPLE — NOT A REAL ID', w / 2, h - 15);
-
   return c.toBuffer('image/png');
 }
 
