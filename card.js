@@ -1,11 +1,10 @@
 // Member card PNG.
 //
 // Two layers:
-//   1) assets/card-bg.png  - FIXED background: colours, watermark, header, photo frame,
-//                            every Arabic label and the bottom strip. Made by
-//                            `node tools/generate-card-bg.js` (drawBackground below).
-//   2) renderCard()        - draws only the per-user data on top: photo + values.
-// Both use the same LAYOUT, so values always line up with the labels in the background.
+//   1) assets/card-bg.png  - FIXED background: colours, the DEMO / SAMPLE watermarks
+//                            (diagonal mark, header, bottom strip) and the photo frame.
+//                            Made by `node tools/generate-card-bg.js` (drawBackground below).
+//   2) renderCard()        - draws on top: photo, Arabic labels and the user's values.
 const fs = require('fs');
 const path = require('path');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
@@ -116,16 +115,6 @@ function drawBackground(ctx) {
   ctx.fillStyle = '#FFFFFF';
   roundRect(ctx, p.x, p.y, p.w, p.h, p.r);
   ctx.fill();
-
-  // labels
-  ctx.fillStyle = '#6B7B74';
-  for (const col of LAYOUT.columns) {
-    col.rows.forEach(([label], i) => {
-      fit(ctx, label + ':', col.xRight, LAYOUT.rowY(i), col.labelW, 11, false, 'right', true);
-    });
-  }
-  const v = LAYOUT.version;
-  fit(ctx, v.label + ':', v.x, v.labelY, v.maxW, 11, false, 'right', true);
 }
 
 /** PNG buffer of the background alone, at output size. */
@@ -151,7 +140,7 @@ function background() {
   return bgPromise;
 }
 
-/** Layer 2: the user's photo and values on top of the fixed background. */
+/** Layer 2: photo, labels and the user's values on top of the fixed background. */
 async function renderCard(cust, photo) {
   const c = createCanvas(W * SCALE, H * SCALE);
   const ctx = c.getContext('2d');
@@ -195,13 +184,18 @@ async function renderCard(cust, photo) {
   ctx.fillStyle = '#44524C';
   fit(ctx, val(cust.name_en), LAYOUT.nameEn.x, LAYOUT.nameEn.y, LAYOUT.nameEn.maxW, 12, false, 'right', false);
 
-  ctx.fillStyle = '#1F2A25';
   for (const col of LAYOUT.columns) {
-    col.rows.forEach(([, key], i) => {
-      fit(ctx, val(cust[key]), col.xRight - col.labelW - 6, LAYOUT.rowY(i), col.valueW, 13, true, 'right', true);
+    col.rows.forEach(([label, key], i) => {
+      const y = LAYOUT.rowY(i);
+      ctx.fillStyle = '#6B7B74';
+      fit(ctx, label + ':', col.xRight, y, col.labelW, 11, false, 'right', true);
+      ctx.fillStyle = '#1F2A25';
+      fit(ctx, val(cust[key]), col.xRight - col.labelW - 6, y, col.valueW, 13, true, 'right', true);
     });
   }
   const v = LAYOUT.version;
+  ctx.fillStyle = '#6B7B74';
+  fit(ctx, v.label + ':', v.x, v.labelY, v.maxW, 11, false, 'right', true);
   ctx.fillStyle = '#44524C';
   fit(ctx, val(cust.id_card_version_ar), v.x, v.valueY, v.maxW, 12, true, 'right', true);
 
