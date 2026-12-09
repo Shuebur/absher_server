@@ -4,7 +4,8 @@
 //   1) assets/card-bg.png  - FIXED background: colours, the DEMO / SAMPLE watermarks
 //                            (diagonal mark, header, bottom strip) and the photo frame.
 //                            Made by `node tools/generate-card-bg.js` (drawBackground below).
-//   2) renderCard()        - draws on top: photo, Arabic labels and the user's values.
+//   2) renderCard()        - draws on top: photo, Arabic labels, the user's values and
+//                            the notice under the photo.
 const fs = require('fs');
 const path = require('path');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
@@ -51,6 +52,11 @@ const LAYOUT = {
     },
   ],
   version: { label: 'رقم النسخة', x: 135, labelY: 226, valueY: 244, maxW: 105 },
+  // notice under the photo / card version, wrapped to fit (right edge at x, RTL)
+  notice: {
+    text: 'يُمنع تعديل أو استخدام هذه البيانات لغير الغرض المخصص لها',
+    x: 300, y: 270, maxW: 270, lineH: 14, size: 10,
+  },
 };
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -67,6 +73,27 @@ function fit(ctx, text, x, y, maxW, size, bold, align, rtl) {
   ctx.direction = rtl ? 'rtl' : 'ltr';
   ctx.textAlign = align;
   ctx.fillText(text, x, y);
+  ctx.direction = 'ltr';
+}
+
+/** Draws RTL text right-aligned at x, wrapped on spaces to lines of at most maxW. */
+function wrapRtl(ctx, text, x, y, maxW, lineH, size) {
+  ctx.font = `${size}px DemoArab, DemoSans`;
+  const lines = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const next = line ? line + ' ' + word : word;
+    if (line && ctx.measureText(next).width > maxW) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  if (line) lines.push(line);
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  lines.forEach((l, i) => ctx.fillText(l, x, y + i * lineH));
   ctx.direction = 'ltr';
 }
 
@@ -198,6 +225,10 @@ async function renderCard(cust, photo) {
   fit(ctx, v.label + ':', v.x, v.labelY, v.maxW, 11, false, 'right', true);
   ctx.fillStyle = '#44524C';
   fit(ctx, val(cust.id_card_version_ar), v.x, v.valueY, v.maxW, 12, true, 'right', true);
+
+  const n = LAYOUT.notice;
+  ctx.fillStyle = '#6B7B74';
+  wrapRtl(ctx, n.text, n.x, n.y, n.maxW, n.lineH, n.size);
 
   return c.toBuffer('image/png');
 }
